@@ -1,13 +1,14 @@
 """Read local CLI usage and compare session strategies on demand."""
 
 import json
-import os
-from pathlib import Path
+import time
 
 from ..stdio import dispatch, serve
 from .discovery import PROVIDERS, DiscoveryError, discover, valid_id
 from .estimate import estimate
 from .history import read_usage
+from .observations import antigravity, codex, initial
+from .storage import data_root, load
 
 SERVER_INFO = {"name": "session-cost", "version": "1.0.0"}
 DEFAULT_WEIGHTS = {"alpha": 0.1, "beta": 4}
@@ -56,11 +57,10 @@ def validate(args):
 
 def weights(provider, args):
     """Optionally read a small user-supplied file. Never write local state."""
-    root = os.environ.get("MCP_TOOLS_DATA_DIR") or Path(__file__).resolve().parents[2] / "data"
     values = DEFAULT_WEIGHTS.copy()
     source = "illustrative"
     try:
-        path = Path(root).expanduser() / provider / "weights.json"
+        path = data_root() / provider / "weights.json"
         with path.open("rb") as stream:
             raw = stream.read(4097)
         if len(raw) > 4096:
@@ -84,6 +84,33 @@ def weights(provider, args):
     return values, source
 
 
+def calibration(provider):
+    try:
+        data = load(data_root() / provider / "statistics.json", 65536)
+        if data["provider"] == provider and 0 <= time.time() - data["updated"] <= 30 * 86400:
+            return data["groups"]
+    except (KeyError, OSError, TypeError, ValueError, RuntimeError):
+        pass
+    return {}
+
+
+def root_calibration(provider, uid, path):
+    """The historical cohort excludes subagents, forks and unidentified sessions."""
+    groups = calibration(provider)
+    if not groups:
+        return {}
+    try:
+        with path.open("rb") as stream:
+            row = json.loads(stream.readline(128 * 1024))
+        state = initial()
+        if isinstance(row, dict):
+            parser = codex if provider == "codex" else antigravity
+            parser(state, row, uid)
+        return groups if state["kind"] == "root" else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
 def call(args, meta):
     validate(args)
     try:
@@ -96,7 +123,7 @@ def call(args, meta):
     except OSError:
         return {"status": "unavailable_session"}
     prices, source = weights(provider, args)
-    result = estimate(records, args, **prices)
+    result = estimate(records, args, **prices, groups=root_calibration(provider, uid, path))
     result.update(
         provider=provider,
         session_id=uid,

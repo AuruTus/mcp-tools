@@ -2,7 +2,9 @@
 
 from fractions import Fraction
 from math import ceil
-from statistics import median
+from statistics import mean, median
+
+from .analysis import cost, predict
 
 
 def rounded(value):
@@ -28,7 +30,47 @@ def transition(length, retained, extra, prefix_price, horizon):
     return result, net
 
 
-def estimate(records, options, alpha, beta):
+def scenario(action, options, groups, model, length, alpha, beta):
+    """Select sizes and costs independently. Never extrapolate a historical fit."""
+    size = options.get(action + "_tokens")
+    extra = options.get(action + "_extra_cost")
+    source: dict = {"size_source": "explicit" if size is not None else "hypothetical"}
+    for level, group in (("model", groups.get(model, {})), ("provider", groups.get("all", {}))):
+        fit = group.get("compact")
+        if action == "compact" and fit and fit["low"] <= length <= fit["high"]:
+            if size is None:
+                size = predict(fit["params"], length)
+                source.update(size_source="empirical_" + level, n=fit["n"], mae=round(fit["mae"]))
+            if extra is None and group.get("summary"):
+                components = group["summary"]
+                extra = round(cost([v[2] for v in components], (1, float(alpha), float(beta))))
+                source.update(
+                    extra_source="empirical_summary_only_" + level, summary_n=components[0][0]
+                )
+        if action == "handoff" and size is None:
+            if group.get("ready"):
+                n, lo, mid, hi = group["ready"]
+                size = round(mid)
+                source.update(size_source="empirical_ready_" + level, n=n, iqr=[lo, hi])
+            elif group.get("baseline") and "startup_reference" not in source:
+                n, lo, mid, hi = group["baseline"]
+                source["startup_reference"] = dict(
+                    level=level, n=n, median=round(mid), iqr=[lo, hi]
+                )
+    if size is None:
+        source["hypothetical_size"] = True
+        if "startup_reference" in source:
+            size = source["startup_reference"]["median"]
+            source["size_source"] = "hypothetical_startup_only"
+        else:
+            size = length // 4
+            source["size_source"] = "hypothetical_25pct"
+    if extra is None:
+        source["extra_source"] = "unknown"
+    return size, extra, source
+
+
+def estimate(records, options, alpha, beta, groups=None):
     """Use newest-first observations from one model and context segment."""
     result = {"status": "insufficient_data", "sample_size": 0}
     if not records:
@@ -77,13 +119,18 @@ def estimate(records, options, alpha, beta):
         return result
 
     # A cache hit on newly supplied material cannot increase historical reuse above 1.
-    reuse = median(Fraction(min(samples[i].cached, old), old) for i, old in pairs)
+    reuse_samples = [Fraction(min(samples[i].cached, old), old) for i, old in pairs]
+    reuse = median(reuse_samples)
+    average = mean(reuse_samples)
     fresh = median(max(0, prompts[i] - old) for i, old in pairs)
     growth = median(samples[i].context - old for i, old in pairs)
     price = 1 - reuse * (1 - alpha)
     result.update(
         status="ok",
         prefix_reuse=round(float(reuse), 4),
+        mean_prefix_reuse=round(float(average), 4),
+        mean_request_cost=rounded(mean(costs)),
+        mean_reuse_next_cost=rounded(length * (1 - average * (1 - alpha)) + fresh + beta * output),
         median_new_input_tokens=fresh,
         median_context_growth=growth,
         estimated_next_cost=rounded(length * price + fresh + beta * output),
@@ -93,20 +140,26 @@ def estimate(records, options, alpha, beta):
         result["remaining_requests"] = horizon
     best, best_net = "CONTINUE", 0
     conditional = False
+    priced_extra = False
     for action in ("compact", "handoff"):
-        retained = options.get(action + "_tokens")
-        extra = options.get(action + "_extra_cost")
-        # Illustrate both actions on equal terms when no checkpoint estimate is supplied.
-        scenario = retained is None
-        comparison, net = transition(
-            length, length // 4 if scenario else retained, extra, price, horizon
+        retained, extra, provenance = scenario(
+            action, options, groups or {}, current.model, length, alpha, beta
         )
-        if scenario:
-            comparison["hypothetical_size"] = True
+        priced_extra = priced_extra or extra is not None
+        comparison, net = transition(length, retained, extra, price, horizon)
+        comparison.update(provenance)
+        uncertain = bool(provenance.get("hypothetical_size") or provenance.get("extra_source"))
+        if action == "handoff" and extra is None:
+            comparison["break_even_plus_1_3_requests"] = [
+                transition(length, retained, median(costs) * k, price, None)[0][
+                    "break_even_requests"
+                ]
+                for k in (1, 3)
+            ]
         result[action] = comparison
         if horizon is None and comparison["break_even_requests"] is not None:
             best = "CONTINUE_BELOW_BREAK_EVEN"
-        if scenario or extra is None:
+        if uncertain:
             conditional = True
         if net is not None and net > best_net:
             best, best_net = action.upper(), net
@@ -114,12 +167,12 @@ def estimate(records, options, alpha, beta):
             best = "COMPACT_OR_HANDOFF"
 
     if conditional:
-        result["conditional"] = (
-            "Unspecified sizes assume 25% retained. "
-            "Null extra costs give optimistic thresholds and savings."
-        )
+        result["conditional"] = "Cold first prefix assumed. Unknown extra work excluded."
         if horizon is not None and best != "CONTINUE":
-            best = "CONDITIONAL_" + best
+            if priced_extra:
+                best = "COMPARE_SCENARIOS"
+            else:
+                best = "CONDITIONAL_" + best
     result["recommendation"] = best
     if current.window and length + fresh + output >= current.window:
         result["context_warning"] = "Next request may exceed window."
