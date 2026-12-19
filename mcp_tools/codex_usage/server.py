@@ -1,13 +1,13 @@
-#!/usr/bin/env python3
 """Expose Codex account rate limits as an MCP server over stdio."""
 
 import json
 import os
 import queue
 import subprocess
-import sys
 import threading
 import time
+
+from ..stdio import dispatch, serve
 
 SERVER_INFO = {"name": "codex-usage", "version": "1.0.0"}
 TOOL = {
@@ -23,17 +23,23 @@ def read_usage():
     executable = os.environ.get("CODEX_CLI", "codex")
     try:
         proc = subprocess.Popen(
-            [executable, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            text=True, encoding="utf-8", bufsize=1,
+            [executable, "app-server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            bufsize=1,
         )
     except OSError as exc:
         raise RuntimeError(f"Could not start Codex CLI: {exc}") from exc
 
+    stdin, stdout = proc.stdin, proc.stdout
+    assert stdin is not None and stdout is not None  # Both streams use subprocess.PIPE.
     lines = queue.Queue()
 
     def read_lines():
         try:
-            for line in proc.stdout:
+            for line in stdout:
                 lines.put(line)
         finally:
             lines.put(None)
@@ -41,8 +47,8 @@ def read_usage():
     threading.Thread(target=read_lines, daemon=True).start()
 
     def send(message):
-        proc.stdin.write(json.dumps(message) + "\n")
-        proc.stdin.flush()
+        stdin.write(json.dumps(message) + "\n")
+        stdin.flush()
 
     def receive(request_id, stage):
         deadline = time.monotonic() + 30
@@ -69,9 +75,19 @@ def read_usage():
                 return message["result"]
 
     try:
-        send({"id": 0, "method": "initialize", "params": {"clientInfo": {
-            "name": "codex-usage-mcp", "title": "Codex Usage MCP", "version": "1.0.0"
-        }}})
+        send(
+            {
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {
+                        "name": "codex-usage-mcp",
+                        "title": "Codex Usage MCP",
+                        "version": "1.0.0",
+                    }
+                },
+            }
+        )
         receive(0, "app-server initialization")
         send({"method": "initialized", "params": {}})
         send({"id": 1, "method": "account/rateLimits/read"})
@@ -86,54 +102,22 @@ def read_usage():
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-        proc.stdin.close()
-        proc.stdout.close()
+        stdin.close()
+        stdout.close()
+
+
+def _call(arguments, meta):
+    if arguments:
+        raise ValueError
+    return read_usage()
 
 
 def handle(request):
-    """Handle one JSON-RPC message; notifications have no response."""
-    if not isinstance(request, dict) or request.get("jsonrpc") != "2.0" or not isinstance(request.get("method"), str):
-        return {"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None,
-                "error": {"code": -32600, "message": "Invalid Request"}}
-    if "id" not in request:
-        return None
-    request_id = request["id"]
-    method = request["method"]
-    params = request.get("params", {})
-    if not isinstance(params, dict):
-        return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "Invalid params"}}
-    if method == "initialize":
-        version = params.get("protocolVersion", "2025-06-18")
-        if version not in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"):
-            version = "2025-06-18"
-        result = {"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": SERVER_INFO}
-    elif method == "ping":
-        result = {}
-    elif method == "tools/list":
-        result = {"tools": [TOOL]}
-    elif method == "tools/call":
-        if params.get("name") != TOOL["name"] or params.get("arguments", {}) != {}:
-            return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "Unknown tool or invalid arguments"}}
-        try:
-            usage = read_usage()
-            result = {"content": [{"type": "text", "text": json.dumps(usage, indent=2)}]}
-        except RuntimeError as exc:
-            result = {"content": [{"type": "text", "text": str(exc)}], "isError": True}
-    else:
-        return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32601, "message": "Method not found"}}
-    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+    return dispatch(request, SERVER_INFO, TOOL, _call, indent=2)
 
 
 def main():
-    for line in sys.stdin:
-        try:
-            request = json.loads(line)
-        except json.JSONDecodeError:
-            response = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
-        else:
-            response = handle(request)
-        if response is not None:
-            print(json.dumps(response), flush=True)
+    serve(handle)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 # Codex usage
 
-Call `get_codex_usage` with no arguments to read the signed-in account’s rate limits and usage windows as JSON. The [stdio server](../codex-usage.py) starts a fresh `codex app-server` for each call, uses the CLI’s existing authentication, and stops the process afterward.
+Call `get_codex_usage` with no arguments to read the signed-in account’s rate limits and usage windows as JSON. The [stdio server](../mcp_tools/codex_usage/server.py) starts a fresh `codex app-server` for each call, uses the CLI’s existing authentication, and stops the process afterward.
 
 ## Requirements
 
@@ -12,12 +12,12 @@ Call `get_codex_usage` with no arguments to read the signed-in account’s rate 
 
 ## Configure the server
 
-For Codex as the MCP client, add this entry to your TOML configuration. Replace the script path with the absolute path to your checkout’s `codex-usage.py`.
+For Codex as the MCP client, add this entry to your TOML configuration. Replace the script path with the absolute path to your checkout’s [codex-usage.py](../entry/codex-usage.py). Keep the `entry/` and `mcp_tools/` directories together in the checkout.
 
 ```toml
 [mcp_servers.codex_usage]
 command = "python3"
-args = ["/absolute/path/to/mcp-tools/codex-usage.py"]
+args = ["/absolute/path/to/mcp-tools/entry/codex-usage.py"]
 # Uncomment if your network requires a proxy.
 # env_vars = ["http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"]
 ```

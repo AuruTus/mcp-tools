@@ -1,20 +1,20 @@
 """Integration tests for the stdio MCP server and its Codex subprocess."""
 
-import importlib.util
 import json
 import os
-from pathlib import Path
 import queue
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
+from mcp_tools.codex_usage import server
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVER = ROOT / "codex-usage.py"
-FAKE_CODEX = '''#!/usr/bin/env python3
+SERVER = ROOT / "entry" / "codex-usage.py"
+FAKE_CODEX = """#!/usr/bin/env python3
 import json
 import os
 import sys
@@ -35,7 +35,7 @@ for line in sys.stdin:
             time.sleep(60)
         else:
             print(json.dumps({"id": request["id"], "result": {"rateLimits": {"primary": {"usedPercent": 12, "windowDurationMins": 300}}}}), flush=True)
-'''
+"""
 
 
 def request(request_id, method, params=None):
@@ -58,14 +58,26 @@ class McpIntegrationTests(unittest.TestCase):
         run = subprocess.run(
             [sys.executable, str(SERVER)],
             input="".join(json.dumps(message) + "\n" for message in messages),
-            text=True, capture_output=True, env=env or self.env,
-            timeout=10, check=True,
+            text=True,
+            capture_output=True,
+            env=env or self.env,
+            cwd=self.tempdir.name,
+            timeout=10,
+            check=True,
         )
         return [json.loads(line) for line in run.stdout.splitlines()]
 
     def test_handshake_discovery_and_multiple_calls(self):
         messages = [
-            request(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+            request(
+                1,
+                "initialize",
+                {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "1"},
+                },
+            ),
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
             request(2, "tools/list"),
             request(3, "tools/call", {"name": "get_codex_usage", "arguments": {}}),
@@ -94,9 +106,6 @@ class McpIntegrationTests(unittest.TestCase):
         self.assertIn("Could not start Codex CLI", reply["result"]["content"][0]["text"])
 
     def test_timeout_terminates_app_server(self):
-        spec = importlib.util.spec_from_file_location("codex_usage_test", SERVER)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
         real_popen = subprocess.Popen
         started = []
 
@@ -107,12 +116,12 @@ class McpIntegrationTests(unittest.TestCase):
 
         # Force the response queue to time out immediately so this test does not
         # need to wait for the production timeout. The child must still be reaped.
-        with mock.patch.dict(os.environ, self.env), \
-             mock.patch.object(module.subprocess, "Popen", side_effect=start), \
-             mock.patch.object(module.queue, "Queue") as response_queue:
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(
+            server.subprocess, "Popen", side_effect=start
+        ), mock.patch.object(server.queue, "Queue") as response_queue:
             response_queue.return_value.get.side_effect = queue.Empty
             with self.assertRaisesRegex(RuntimeError, "Timed out during app-server initialization"):
-                module.read_usage()
+                server.read_usage()
         self.assertEqual(len(started), 1)
         self.assertIsNotNone(started[0].poll())
         self.assertTrue(started[0].stdin.closed)
