@@ -1,0 +1,14 @@
+[tool.ruff]
+target-version = "py38"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP"]
+# Keep typing.Union and typing.Optional, including in postponed annotations.
+ignore = ["UP007", "UP045"]
+
+[tool.ty.environment]
+python-version = "3.8"
+
+[tool.ty.rules]
+unused-ignore-comment = "warn"

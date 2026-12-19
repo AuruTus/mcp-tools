@@ -25,3 +25,5 @@ Add tests under [tests/](tests/) and run the Python suite from the repository ro
 ```sh
 python3 -m unittest discover -s tests
 ```
+
+For development, run `ruff check`, `ruff format --check` and `ty check` from the repository root. [pyproject.toml](pyproject.toml) targets Python 3.8 and preserves `Optional` and `Union` annotations.
