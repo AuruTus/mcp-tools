@@ -27,8 +27,14 @@ def _local_file(path, root):
     return path.is_file() and not path.is_symlink()
 
 
+def history_root(provider):
+    if provider == "codex":
+        return Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser() / "sessions"
+    return Path(os.environ.get("AGY_HOME", "~/.gemini/antigravity-cli")).expanduser()
+
+
 def _rollouts(session_id):
-    root = Path(os.environ.get("CODEX_HOME", "~/.codex")).expanduser() / "sessions"
+    root = history_root("codex")
     for index, path in enumerate(root.rglob("rollout-*" + (session_id or "") + ".jsonl")):
         if index >= 4096:
             raise DiscoveryError("unavailable_session")
@@ -54,7 +60,7 @@ def _rollouts(session_id):
 
 
 def _conversations(session_id):
-    root = Path(os.environ.get("AGY_HOME", "~/.gemini/antigravity-cli")).expanduser()
+    root = history_root("antigravity")
     workspaces = {}
     history = root / "history.jsonl"
     if not session_id and _local_file(history, root):
