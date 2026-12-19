@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from mcp_tools.session_cost.analysis import compare, distribution, summarize
+from mcp_tools.session_cost.backtest import collect
 from mcp_tools.session_cost.estimate import estimate
 from mcp_tools.session_cost.handoff import ledger, record
 from mcp_tools.session_cost.history import Observation
@@ -106,6 +107,28 @@ class LocalData(unittest.TestCase):
 
 
 class RefreshTests(LocalData):
+    def test_backtest_segments_and_read_only_index(self):
+        f = self.rollout()
+        append(
+            f,
+            usage(100),
+            usage(200),
+            dict(type="turn_context", payload=dict(model="new")),
+            usage(300),
+            usage(100),
+        )
+        append(self.rollout(B, parent_thread_id=A), usage(100))
+        refresh(CODEX)
+        original = self.index.read_bytes()
+        append(f, dict(type="compacted", payload={}), usage(150, prompt=40, cached=20))
+        inventory, segments, starts, events = collect(CODEX)
+        self.assertEqual(inventory["pairs"], 1)
+        self.assertEqual([len(s[2]) for s in segments], [2, 1, 1, 1])
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(events[0]["rows"], [[20, 20, 10]])
+        self.assertIsNone(events[0]["summary"])
+        self.assertEqual(self.index.read_bytes(), original)
+
     def test_partial_duplicate_and_split_compaction(self):
         f = self.rollout()
         append(

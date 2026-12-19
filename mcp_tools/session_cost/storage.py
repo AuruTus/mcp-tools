@@ -105,7 +105,7 @@ def prefix(stream, size):
     return digest
 
 
-def scan(provider, uid, path, old=None):
+def scan(provider, uid, path, old=None, *, on_request=None):
     """Return one replacement contribution. Only newline-terminated records commit."""
     sig = signature(path.stat())
     if old and sig == old["signature"]:
@@ -149,7 +149,10 @@ def scan(provider, uid, path, old=None):
                 gap(state, "malformed")
                 continue
             if isinstance(row, dict):
+                previous = state["valid"]
                 parser(state, row, uid)
+                if on_request and state["valid"] > previous:
+                    on_request(state)
             else:
                 gap(state, "malformed")
         end = signature(path.stat())
