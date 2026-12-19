@@ -31,6 +31,17 @@ command = "python3"
 args = ["/absolute/path/to/mcp-tools/entry/session-cost.py"]
 ```
 
+## Optional local history analysis
+
+Run these commands from the checkout to update the estimator’s local statistics and inspect the results.
+
+```sh
+python3 entry/session-history.py refresh
+python3 entry/session-history.py show
+```
+
+The [maintenance CLI](entry/session-history.py) reads local Codex and Antigravity histories and stores derived statistics under `data/`. It also supports explicit handoff markers. MCP calls stay read-only and work without this step. See the [analysis report](docs/session-history-analysis.md), [storage and rebuild instructions](docs/session-cost.md#historical-statistics) and [handoff workflow](docs/session-cost.md#explicit-handoffs).
+
 ## Adding a tool
 
 Place each server in its own directory under `mcp_tools/`. Keep the MCP interface in `server.py` and any tool-specific helpers beside it. Both servers reuse the [stdio handler](mcp_tools/stdio.py). Put a thin launcher in `entry/`.

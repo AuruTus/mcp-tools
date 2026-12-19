@@ -8,7 +8,7 @@ Start with `{}` in Codex. Check the returned session, timestamp, sample size and
 
 ## Setup
 
-Use Python 3.8 or later and keep the [launcher](../entry/session-cost.py) and [session cost implementation](../mcp_tools/session_cost/) in their original checkout directories. The MCP process needs read access to the CLI history on the same machine. The [investigation](session-cost-investigation.md) covers Codex CLI 0.179.0 and Antigravity CLI 1.6.0. Other versions may write different formats.
+Use Python 3.8 or later and keep the [launcher](../entry/session-cost.py) and [session cost implementation](../mcp_tools/session_cost/) in their original checkout directories. The MCP process needs read access to the CLI history on the same machine. The original [investigation](session-cost-investigation.md) covers Codex CLI 0.179.0 and Antigravity CLI 1.6.0. The historical analysis also inspected histories with AGY 1.6.1 installed. Other versions may write different formats.
 
 ### Codex
 
@@ -104,6 +104,8 @@ p = 1 − median prefix reuse × (1 − alpha)
 next cost = current context × p + median new input + beta × median output
 ```
 
+The median forecast represents typical recent work. `mean_request_cost` averages observed costs. `mean_reuse_next_cost` substitutes mean prefix reuse while holding fresh input and output at their medians. This sensitivity to occasional misses does not account for all sources of expected cost.
+
 ### Break-even and recommendations
 
 Continuing has zero transition cost and zero relative savings. Both alternatives assume the same future workload and model, a cold first request and normal prefix reuse thereafter. For each alternative, supply the retained or restored context size B in `compact_tokens` or `handoff_tokens`. Supply additional one-time work such as generating a summary or rediscovering files in equivalent input units via `compact_extra_cost` or `handoff_extra_cost`. Exclude the restored prefix itself.
@@ -118,13 +120,13 @@ net savings = remaining requests × saving per request − overhead
 
 With full prefix reuse, p equals alpha. Charging just the cold premium avoids paying twice for the first prefix. For example, with 1,000 current tokens, 100 restored, full reuse, alpha 0.1 and 270 extra units, the cold premium is 90 and each request saves 90. Four requests recover the 360 units of overhead. Five save 90 units. A null threshold means no positive recurring savings.
 
-**Missing estimates are conditional.** An omitted size uses a hypothetical quarter of current context for comparison. An omitted extra cost stays null and is excluded from the calculation. The resulting threshold is optimistic for that size. Net savings then give the maximum additional cost the transition could absorb before losing its advantage. Supply both sizes and extra costs for a direct comparison. A zero extra cost explicitly assumes no additional work.
+**Missing estimates are conditional.** A null extra cost remains unknown. The calculation excludes it and gives an optimistic threshold for the assumed prefix. Net savings then bound the additional cost that could be absorbed. `break_even_plus_1_3_requests` shows alternative handoff thresholds with extra work priced at one and three typical recent requests. These are sensitivity scenarios, not measured recovery. An explicit zero assumes no extra work.
 
-With a horizon the recommendation maximizes modeled net savings, favoring continuation at zero. Without one, continue below both finite thresholds and compare the alternatives once a threshold is reached. Consider lost context, checkpoint quality and task proximity separately.
+With a horizon and complete inputs, the recommendation maximizes net savings and favors continuation at zero. `COMPARE_SCENARIOS` defers a choice when uncertain transitions compete with priced work. A `CONDITIONAL_` result depends on unpriced work. Without a horizon, compare finite thresholds to expected remaining requests. Consider information loss and checkpoint readiness separately.
 
 ## Local files and privacy
 
-The estimator is stateless. It creates no data files. Optionally place this JSON in `data/codex/weights.json` or `data/antigravity/weights.json` relative to the checkout, or set `MCP_TOOLS_DATA_DIR` to an absolute replacement for `data/`.
+MCP calls remain read-only. The optional local maintenance commands below create derived statistics. Optionally place this JSON in `data/codex/weights.json` or `data/antigravity/weights.json` relative to the checkout, or set `MCP_TOOLS_DATA_DIR` to an absolute replacement for `data/`.
 
 ```json
 {"version":1,"alpha":0.1,"beta":4}
@@ -132,6 +134,104 @@ The estimator is stateless. It creates no data files. Optionally place this JSON
 
 Both weights are required in a file. Arguments override individual values. Invalid, oversized (over 4 KiB) or unreadable files fall back to illustrative weights. Delete these optional files to restore defaults. Leave the provider histories intact. No prompts, responses or credentials are saved. Returned UUIDs, timestamps, model names and statistics may be sensitive. Restrict access to trusted local clients.
 
+## Historical statistics
+
+The estimator works without setup. To calibrate it from existing histories, run these local commands from the checkout on Linux or WSL.
+
+```sh
+python3 entry/session-history.py refresh
+python3 entry/session-history.py show
+python3 entry/session-history.py show --provider codex --detail
+python3 entry/session-history.py rebuild --provider antigravity
+```
+
+- `refresh` performs the initial scan and later incremental updates. Repeat it after significant new work, compactions or handoffs. No scheduling or background refresh is installed.
+- `show` summarizes the index with current handoff exclusions. `--detail` adds all percentiles, model groups, version counts and validation errors. Completed handoffs are summarized by provider pair, keeping gross input, cache and output components on their respective sides. A handoff recorded since the last refresh affects the MCP export on the next refresh.
+- `rebuild` ignores old cursors and rereads all eligible files. Run it after parser changes or suspected filesystem inconsistencies. Use `--provider codex` or `--provider antigravity` to restrict any command.
+- These commands use the same CLI homes as the estimator. The [local analysis](session-history-analysis.md) gives measured distributions, validation scores and limitations.
+
+### Which estimates are used?
+
+Explicit call arguments have first priority for each size or extra cost. A recent compatible model group takes precedence over a provider group. Calibration is for root histories. The MCP reader checks the first metadata record, reads at most 64 KiB of versioned parameters per call and never opens the history index. Missing, unreadable, corrupt, oversized or older than 30 days means normal fallback. No maintenance lock is taken during estimation.
+
+| Component | Empirical source | Fallback |
+|---|---|---|
+| Compact size | Validated occupancy fit within its training range | Hypothetical 25% retained |
+| Compact extra work | Separately linked Codex summary token components priced at the current weights | Unknown |
+| Fresh prompt | Combined median prompt from at least 20 eligible independent starts | No baseline |
+| Handoff size | Median READY context from at least 20 same-provider, same-model eligible restorations | Hypothetical startup-only size if a baseline exists, otherwise hypothetical 25% |
+| Incremental handoff preparation and restoration | No counterfactual available | Unknown unless supplied explicitly |
+
+The fit needs at least 20 pairs, six distinct sessions, occupancy evidence and a grouped validation MAE improvement of at least 10% over the quarter scenario. A summary estimate additionally needs at least 20 linked vectors. `size_source` and `extra_source` identify the evidence. Sample counts, fit MAE or interquartile ranges indicate uncertainty. First prompts are a conditional lower reference only if the target needs comparable setup plus restoration. Task content may be smaller or larger. Gross marker deltas are never automatically charged as extra work.
+
+### Storage, corrections and cleanup
+
+`MCP_TOOLS_DATA_DIR` overrides the checkout's `data/` directory for maintenance, weights and inference. Use the same absolute location for both processes. The default directory is Git-ignored. Protect any custom location as local account data.
+
+- `data/<provider>/index.json` stores session hashes, a hash of the Codex workspace for cohort comparisons, file signatures, offsets, prefix digests, parser state and numerical contributions. No paths, prompts, messages, reasoning text, arguments or credentials are copied. Unsalted hashes permit local correlation and are not anonymization.
+- `data/<provider>/statistics.json` is a disposable read cache of fitted parameters, support and uncertainty. An interrupted refresh can leave an older complete cache. It cannot advance a cursor separately from its contribution. Repeating refresh recreates the cache.
+- `data/handoffs/records.json` is a separate ledger with explicit UUIDs and numerical boundaries. It survives rebuilds and retains pending, canceled and completed links. Back it up privately if needed. A corrupt ledger blocks maintenance until restored. Never delete it as part of a statistics reset.
+- To reset derived statistics, run `rebuild`. To disable calibration, remove only the provider's `statistics.json` while maintenance is idle. Its `index.json` can also be deleted to force a fresh scan. Leave `weights.json`, the handoff ledger and all provider histories intact.
+
+The scanner checks device, inode, length, nanosecond modification and change times. A changed file must match the SHA-256 of the committed prefix before parsing only the appended suffix. This rereads old bytes for integrity on a growing file. A mismatch, truncation below the cursor or replacement rebuilds that session. Only complete newline-terminated records up to a fixed end offset are consumed. The next refresh picks up later arrivals and partial lines. Malformed and oversized records (over 8 MiB) interrupt continuity. Disappearing or archived files leave the derived population on refresh of an accessible home. Missing provider homes are skipped or reported as unavailable. A corrupt or incompatible index triggers a full scan. Use rebuild if the underlying filesystem can change content without changing any signature field.
+
+Per-provider and ledger writers use separate advisory locks, private temporary files, fsync and atomic replacement. Data files are mode 0600 and new provider and ledger directories are 0700. A per-session contribution and its cursor share one checksummed JSON snapshot. Each refresh recomputes global summaries from those contributions in deterministic order. Storage scales with sessions and explicit links. The index stores the first eight reuse fractions, cumulative startup vectors at horizons 1/2/4/8, up to 64 transitions per session with eight recovery observations each, a turn histogram capped at 1,000 requests per turn, and online count, mean and squared deviations for growth and reuse. Additional transitions are counted as excluded. These caps can bias the tail in unusually long sessions.
+
+Percentiles use linear interpolation over pooled retained values. There is no quantile sketch error for those values. Turn lengths above the cap are lower bounds. The analysis reports missing observations, sample SD and 1.5-IQR outliers. Rebuild tests require exact counts and quantiles and exact same-runtime floating-point results. Across platforms allow relative and absolute floating-point tolerance of 1e-9.
+
+## Explicit handoffs
+
+Use the local helper during existing work. Both sessions must share the same trusted ledger. No new model turn is needed for bookkeeping. The helper never searches documents, resolves a handoff from workspace proximity or writes to the handoff document.
+
+**Identify the caller.** Specify `--provider codex` or `--provider antigravity` on every lifecycle command. In a Codex agent shell the helper defaults to `CODEX_THREAD_ID`. In an ordinary shell pass `--session-id <uuid>` explicitly. Verify it if your shell could have inherited a stale variable. AGY always requires `--session-id` with its conversation UUID from the session selector or status line. The MCP request metadata is unavailable to a standalone command. No cwd fallback is allowed. Native AGY shell identity remains unverified.
+
+**Source agent.** Run CREATE before writing the summary if you want to measure preparation. Copy the printed comment into your existing handoff Markdown. Repeating CREATE for an open source returns the existing marker.
+
+```sh
+python3 entry/session-history.py create --provider codex
+```
+
+The printed marker has this shape. Use the real UUIDs returned by the helper.
+
+```markdown
+<!-- mcp-tools-handoff:v1
+id: <handoff-uuid>
+source_provider: codex
+source_session: <source-uuid>
+-->
+```
+
+After preparing the summary and before ACCEPT, optionally capture the source end boundary. In the examples below set `HANDOFF_ID` to the random handoff UUID and `AGY_ID` to the target's conversation UUID.
+
+```sh
+python3 entry/session-history.py seal "$HANDOFF_ID" --provider codex
+```
+
+**Target agent.** Deliberately accept the link before restoration. Read the handoff, verify the state of work, then mark READY when ordinary productive work can resume. These examples transfer to AGY. The same operations work within a provider or in the opposite direction.
+
+```sh
+python3 entry/session-history.py accept "$HANDOFF_ID" --provider antigravity --session-id "$AGY_ID"
+python3 entry/session-history.py ready "$HANDOFF_ID" --provider antigravity --session-id "$AGY_ID"
+```
+
+You can pass `-` in place of the ID and pipe **only the marker** on stdin (up to 512 characters). The parser validates the exact version, ID and source against the local ledger. It never interprets shell commands or paths from the marker. Treat the comment as private. Do not commit it to a shared repository.
+
+Either participant can cancel an incomplete transfer. For example, the source can run the following command.
+
+```sh
+python3 entry/session-history.py cancel "$HANDOFF_ID" --provider codex
+```
+
+One source can have one pending handoff. Each target can be linked only once, including canceled acceptances. Duplicate ACCEPT, READY and terminal transitions fail without adding samples. Reuse the same ID after an interrupted command. A changed historical prefix invalidates an interval. If the transfer cannot be completed, cancel it.
+
+### Interpreting the boundaries
+
+Each event reads the identified session without invoking a provider CLI. The ledger records time, model, last context and capacity when known, ordinary observation index, provider counter, latest token vector and summed ordinary usage. READY context estimates restored occupancy. CREATE to SEAL measures source preparation. ACCEPT to READY measures gross recovery. Vectors are ordered as uncached input, cached input and reported output within each provider. Missing usage, an unchanged observation index, a counter discontinuity, a model switch or compaction can leave costs unknown. Logging delays and actions within one model request limit time resolution.
+
+Work before CREATE, work before ACCEPT including startup, and unlogged work are outside these deltas. Neither interval isolates work that would have happened anyway. Cache misses already affect gross uncached input. Never add another cold premium to that consumption. No separate causal cold cost is identifiable. Cross-provider links keep their boundaries in native units and do not enter same-model READY calibration. A target with no additional observable work can be marked READY but contributes no calibrated recovery sample.
+
 ## Suggested project instructions
 
 > Before starting a substantial new phase or when context usage becomes large, call `estimate_session_cost`. Compare the remaining expected model requests against the reported break-even horizon. Prefer handoff at a natural checkpoint when expected savings justify the recovery cost. Do not interrupt critical operations solely to reduce token usage.
+
+> When handing off, create a marker before writing your checkpoint and seal it when the summary is ready. In the target session, explicitly accept the marker before restoring state. Mark READY only after verifying the checkpoint and workspace. Skip bookkeeping if it would require a model turn of its own.
